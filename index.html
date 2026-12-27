@@ -43,6 +43,7 @@ const today=()=>{const d=new Date();return new Date(d-d.getTimezoneOffset()*6e4)
 const say=t=>$('#msg').textContent=t;
 const span=ms=>{const m=Math.floor(ms/6e4);return `${Math.floor(m/60)} hr ${m%60} min`};
 const clock=t=>new Date(t).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'});
+const elapsed=h=>h.start?Math.max(0,(h.end||h.pausedAt||Date.now())-h.start-(h.pausedMs||0)):0;
 const newest=(a,b)=>(b.date||'').localeCompare(a.date||'')||b.at-a.at;
 let db,hunts=[],finds=[],open='',map,me,here,urls=[];
 
@@ -82,15 +83,15 @@ function draw(){
  reset();
  const h=hunts.find(x=>x.id===open);
  if(!h){
-  view.innerHTML='<button class="go wide" id="add">Start a hunt</button>'+(hunts.slice().sort(newest).map(x=>`<button class="row" data-id="${esc(x.id)}"><div><b>${esc(x.site)}</b><small>${esc([x.date,x.detector].filter(Boolean).join(' · '))}</small><small>Finds: ${finds.filter(f=>f.hunt===x.id).length}</small></div></button>`).join('')||'<p class="note">No hunts yet. Start one, then add your finds to it.</p>');
+  view.innerHTML='<button class="go wide" id="add">Start a hunt</button>'+(hunts.slice().sort(newest).map(x=>`<button class="row" data-id="${esc(x.id)}"><div><b>${esc(x.site)}</b><small>${esc([x.date,x.detector].filter(Boolean).join(' · '))}</small><small>Finds: ${finds.filter(f=>f.hunt===x.id).length}${x.start?' · '+(x.end?span(elapsed(x)):x.pausedAt?'Paused':'Running'):''}</small></div></button>`).join('')||'<p class="note">No hunts yet. Start one, then add your finds to it.</p>');
   $('#add').onclick=()=>huntForm();
   view.querySelectorAll('.row').forEach(b=>b.onclick=()=>{open=b.dataset.id;draw()});
   return;
  }
  const list=finds.filter(f=>f.hunt===h.id).sort((a,b)=>b.at-a.at);
  view.innerHTML=`<button id="back">‹ All hunts</button><h2 style="margin-top:12px">${esc(h.site)}</h2><p class="note">${esc([h.date,h.detector].filter(Boolean).join(' · '))}</p>`+
- (h.start?`<p><b id="clock">${span((h.end||Date.now())-h.start)}</b><br><span class="note">Started ${clock(h.start)}${h.end?', ended '+clock(h.end):', still running'}</span></p>`:'')+
- `<button class="wide go" id="timer">${!h.start?'Start timer':h.end?'Resume timer':'End hunt'}</button>
+ (h.start?`<p><b id="clock">${span(elapsed(h))}</b><br><span class="note">Started ${clock(h.start)}${h.end?', ended '+clock(h.end):h.pausedAt?', paused':', running'}</span></p>`:'')+
+ (!h.start?'<button class="wide go" id="startt">Start timer</button>':h.end?'<button class="wide" id="pause">Resume hunt</button>':`<div class="two"><button id="pause">${h.pausedAt?'Resume':'Pause'}</button><button class="go" id="endt">End hunt</button></div>`)+`
  <div class="map" id="map"></div><p class="note" id="acc"></p><button class="wide" id="findme">Center on me</button>
  <button class="go wide" id="add">Add a find</button>`+
  list.map(f=>`<button class="row" data-id="${f.id}">${f.photos?.[0]?`<img alt="" src="${url(f.photos[0])}">`:''}<div><b>${esc(f.name)}</b><small>${esc([f.cat,f.depth&&f.depth+' in',f.vdi&&'ID '+f.vdi].filter(Boolean).join(' · '))}</small></div></button>`).join('')+
@@ -99,7 +100,18 @@ function draw(){
  $('#back').onclick=()=>{open='';draw()};
  $('#add').onclick=()=>findForm(h);
  $('#edit').onclick=()=>huntForm(h);
- $('#timer').onclick=async()=>{const n={...h};if(!n.start)n.start=Date.now();else if(n.end)delete n.end;else n.end=Date.now();await write('hunts',s=>s.put(n));await load();draw()};
+ const save=async n=>{try{await write('hunts',x=>x.put(n));await load();return true}catch(e){say('Time not saved. Try again.')}};
+ if($('#startt'))$('#startt').onclick=async()=>{if(await save({...h,start:Date.now()}))draw()};
+ if($('#pause'))$('#pause').onclick=async()=>{
+  const n={...h},now=Date.now(),stopped=n.end||n.pausedAt;
+  if(stopped){n.pausedMs=(n.pausedMs||0)+now-stopped;delete n.end;delete n.pausedAt}else n.pausedAt=now;
+  if(await save(n))draw();
+ };
+ if($('#endt'))$('#endt').onclick=async e=>{
+  if(!e.target.dataset.sure){e.target.dataset.sure=1;e.target.textContent='Tap again to end';return}
+  const n={...h,end:h.pausedAt||Date.now()};delete n.pausedAt;
+  if(await save(n)){open='';draw();say(`Hunt saved: ${n.site}, ${span(elapsed(n))}.`)}
+ };
  view.querySelectorAll('.row').forEach(b=>b.onclick=()=>edit(b.dataset.id));
  const pinned=list.filter(f=>f.ll);
  if(makeMap(pinned[0]?.ll)){
@@ -196,7 +208,7 @@ function share(name,text,type){
 const dataUrl=b=>new Promise(ok=>{const r=new FileReader();r.onload=()=>ok(r.result);r.readAsDataURL(b)});
 function more(){
  reset();
- const hrs=hunts.reduce((t,h)=>t+(h.start&&h.end?h.end-h.start:0),0);
+ const hrs=hunts.reduce((t,h)=>t+(h.end?elapsed(h):0),0);
  view.innerHTML=`<p><b>${hunts.length}</b> hunts · <b>${finds.length}</b> finds · <b>${span(hrs)}</b> timed</p>`+
  Object.keys(TYPES).map(t=>{const n=finds.filter(f=>f.cat===t).length;return n?`<p>${t}: ${n}</p>`:''}).join('')+
  `<h2>Backup</h2><p class="note">Your log is stored only on this phone. Save a backup to Files or iCloud Drive after each hunt.</p>
@@ -231,7 +243,7 @@ function more(){
  $('#tHunts').onclick=()=>{open='';draw()};$('#tMore').onclick=more;
  open=hunts.slice().sort(newest).find(h=>h.date===today())?.id||'';
  draw();locate();
- setInterval(()=>{const h=hunts.find(x=>x.id===open),c=$('#clock');if(c&&h?.start&&!h.end)c.textContent=span(Date.now()-h.start)},15000);
+ setInterval(()=>{const h=hunts.find(x=>x.id===open),c=$('#clock');if(c&&h?.start)c.textContent=span(elapsed(h))},15000);
 })();
 </script>
 </body></html>
