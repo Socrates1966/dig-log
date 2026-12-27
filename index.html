@@ -91,7 +91,7 @@ function draw(){
  const list=finds.filter(f=>f.hunt===h.id).sort((a,b)=>b.at-a.at);
  view.innerHTML=`<button id="back">‹ All hunts</button><h2 style="margin-top:12px">${esc(h.site)}</h2><p class="note">${esc([h.date,h.detector].filter(Boolean).join(' · '))}</p>`+
  (h.start?`<p><b id="clock">${span(elapsed(h))}</b><br><span class="note">Started ${clock(h.start)}${h.end?', ended '+clock(h.end):h.pausedAt?', paused':', running'}</span></p>`:'')+
- (!h.start?'<button class="wide go" id="startt">Start timer</button>':h.end?'<button class="wide" id="pause">Resume hunt</button>':`<div class="two"><button id="pause">${h.pausedAt?'Resume':'Pause'}</button><button class="go" id="endt">End hunt</button></div>`)+`
+ (!h.start?'<button class="wide go" id="startt">Start timer</button>':`<select class="wide" id="opts" aria-label="Hunt options"><option value="">Hunt options</option><option value="end" ${h.end?'disabled':''}>End &amp; save</option><option value="pause" ${h.end||h.pausedAt?'disabled':''}>Pause</option><option value="resume" ${h.end||h.pausedAt?'':'disabled'}>Resume</option></select>`)+`
  <div class="map" id="map"></div><p class="note" id="acc"></p><button class="wide" id="findme">Center on me</button>
  <button class="go wide" id="add">Add a find</button>`+
  list.map(f=>`<button class="row" data-id="${f.id}">${f.photos?.[0]?`<img alt="" src="${url(f.photos[0])}">`:''}<div><b>${esc(f.name)}</b><small>${esc([f.cat,f.depth&&f.depth+' in',f.vdi&&'ID '+f.vdi].filter(Boolean).join(' · '))}</small></div></button>`).join('')+
@@ -102,15 +102,16 @@ function draw(){
  $('#edit').onclick=()=>huntForm(h);
  const save=async n=>{try{await write('hunts',x=>x.put(n));await load();return true}catch(e){say('Time not saved. Try again.')}};
  if($('#startt'))$('#startt').onclick=async()=>{if(await save({...h,start:Date.now()}))draw()};
- if($('#pause'))$('#pause').onclick=async()=>{
-  const n={...h},now=Date.now(),stopped=n.end||n.pausedAt;
-  if(stopped){n.pausedMs=(n.pausedMs||0)+now-stopped;delete n.end;delete n.pausedAt}else n.pausedAt=now;
-  if(await save(n))draw();
- };
- if($('#endt'))$('#endt').onclick=async e=>{
-  if(!e.target.dataset.sure){e.target.dataset.sure=1;e.target.textContent='Tap again to end';return}
-  const n={...h,end:h.pausedAt||Date.now()};delete n.pausedAt;
-  if(await save(n)){open='';draw();say(`Hunt saved: ${n.site}, ${span(elapsed(n))}.`)}
+ if($('#opts'))$('#opts').onchange=async e=>{
+  const act=e.target.value,n={...h},now=Date.now();
+  if(act==='pause')n.pausedAt=now;
+  else if(act==='resume'){const stopped=n.end||n.pausedAt;n.pausedMs=(n.pausedMs||0)+now-stopped;delete n.end;delete n.pausedAt}
+  else if(act==='end'){n.end=n.pausedAt||now;delete n.pausedAt}
+  else return;
+  if(!await save(n))return;
+  if(act==='end')open='';
+  draw();
+  if(act==='end')say(`Hunt saved: ${n.site}, ${span(elapsed(n))}.`);
  };
  view.querySelectorAll('.row').forEach(b=>b.onclick=()=>edit(b.dataset.id));
  const pinned=list.filter(f=>f.ll);
