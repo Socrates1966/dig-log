@@ -45,12 +45,12 @@ const span=ms=>{const m=Math.floor(ms/6e4);return `${Math.floor(m/60)} hr ${m%60
 const clock=t=>new Date(t).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'});
 const elapsed=h=>h.start?Math.max(0,(h.end||h.pausedAt||Date.now())-h.start-(h.pausedMs||0)):0;
 const newest=(a,b)=>(b.date||'').localeCompare(a.date||'')||b.at-a.at;
-let db,hunts=[],finds=[],open='',map,me,here,urls=[];
+let tracks={},trail,last=null,saving=Promise.resolve(),lock,watch,db,hunts=[],finds=[],open='',map,me,here,urls=[];
 
 const req=r=>new Promise((ok,no)=>{r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)});
 const write=(store,fn)=>new Promise((ok,no)=>{const t=db.transaction(store,'readwrite');fn(t.objectStore(store));t.oncomplete=ok;t.onerror=t.onabort=()=>no(t.error)});
 const all=s=>req(db.transaction(s).objectStore(s).getAll());
-async function load(){hunts=await all('hunts');finds=await all('finds')}
+async function load(){hunts=await all('hunts');finds=await all('finds');tracks=Object.fromEntries((await all('tracks')).map(t=>[t.id,t]))}
 const url=b=>{const u=URL.createObjectURL(b);urls.push(u);return u};
 
 const icon=cat=>{const [l,c]=TYPES[cat]||TYPES.Other;return L.divIcon({className:'',html:`<div class="pin" style="background:${c}">${l}</div>`,iconSize:[30,30],iconAnchor:[15,15]})};
@@ -69,18 +69,45 @@ function showMe(){
  if(!me)me=L.circleMarker(here.ll,{radius:8,color:'#fff',weight:3,fillColor:'#1a73e8',fillOpacity:1,interactive:false}).addTo(map);
  else me.setLatLng(here.ll);
 }
+const meters=(a,b)=>{const k=Math.PI/180,x=Math.sin((b[0]-a[0])*k/2)**2+Math.cos(a[0]*k)*Math.cos(b[0]*k)*Math.sin((b[1]-a[1])*k/2)**2;return 12742000*Math.asin(Math.sqrt(x))};
+const far=m=>m<161?`${Math.round(m*3.281)} ft`:`${(m/1609.34).toFixed(2)} mi`;
+const walked=id=>far(tracks[id]?.meters||0);
+const active=()=>hunts.filter(h=>h.start&&!h.end&&!h.pausedAt).sort((a,b)=>b.start-a.start)[0];
+// Adds a GPS fix to the running hunt's trail. Gaps (pause, app closed, driving) start a new line and add no distance.
+function record(p){
+ const h=active(),{latitude,longitude,accuracy}=p.coords;
+ if(!h){last=null;return}
+ if(accuracy>25)return;
+ const ll=[latitude,longitude],t=p.timestamp,tr=tracks[h.id]||(tracks[h.id]={id:h.id,segs:[],meters:0});
+ const d=last&&last.id===h.id?meters(last.ll,ll):null;
+ if(d!==null&&d<Math.max(3,accuracy/2))return;
+ if(d===null||d/Math.max(1,(t-last.t)/1000)>6)tr.segs.push([ll]);else{tr.segs[tr.segs.length-1].push(ll);tr.meters+=d}
+ last={id:h.id,ll,t};
+ saving=saving.then(()=>write('tracks',s=>s.put(tr))).catch(()=>say('Trail not saved. Your phone may be low on storage.'));
+ if(open===h.id){if(trail)trail.setLatLngs(tr.segs);const e=$('#dist');if(e)e.textContent=walked(h.id)}
+}
+async function awake(){
+ try{
+  if(active()&&document.visibilityState==='visible'){if(!lock||lock.released)lock=await navigator.wakeLock?.request('screen')}
+  else if(lock){await lock.release();lock=null}
+ }catch(e){}
+}
+document.addEventListener('visibilitychange',()=>{
+ if(document.visibilityState!=='visible'){last=null;return}
+ if(db){navigator.geolocation?.clearWatch(watch);locate();awake()}
+});
 function locate(){
  if(!navigator.geolocation)return say('This browser cannot share your location.');
- navigator.geolocation.watchPosition(p=>{
-  const first=!here;here={ll:[p.coords.latitude,p.coords.longitude],acc:p.coords.accuracy,t:Date.now()};showMe();
+ watch=navigator.geolocation.watchPosition(p=>{
+  const first=!here;here={ll:[p.coords.latitude,p.coords.longitude],acc:p.coords.accuracy,t:Date.now()};showMe();record(p);
   if(first&&map&&map.getZoom()<10)map.setView(here.ll,19);
   const a=$('#acc');if(a)a.textContent=`GPS accuracy about ${Math.round(here.acc*3.28)} ft`;
  },()=>say('Location is off. Allow it in Settings to see your position. You can still tap the map.'),{enableHighAccuracy:true,maximumAge:2000});
 }
-function reset(){say('');if(map){map.remove();map=null}urls.forEach(URL.revokeObjectURL);urls=[];view.innerHTML='';scrollTo(0,0)}
+function reset(){say('');if(map){map.remove();map=null}trail=null;urls.forEach(URL.revokeObjectURL);urls=[];view.innerHTML='';scrollTo(0,0)}
 
 function draw(){
- reset();
+ reset();awake();
  const h=hunts.find(x=>x.id===open);
  if(!h){
   view.innerHTML='<button class="go wide" id="add">Start a hunt</button>'+(hunts.slice().sort(newest).map(x=>`<button class="row" data-id="${esc(x.id)}"><div><b>${esc(x.site)}</b><small>${esc([x.date,x.detector].filter(Boolean).join(' · '))}</small><small>Finds: ${finds.filter(f=>f.hunt===x.id).length}${x.start?' · '+(x.end?span(elapsed(x)):x.pausedAt?'Paused':'Running'):''}</small></div></button>`).join('')||'<p class="note">No hunts yet. Start one, then add your finds to it.</p>');
@@ -92,7 +119,8 @@ function draw(){
  view.innerHTML=`<button id="back">‹ All hunts</button><h2 style="margin-top:12px">${esc(h.site)}</h2><p class="note">${esc([h.date,h.detector].filter(Boolean).join(' · '))}</p>`+
  (h.start?`<p><b id="clock">${span(elapsed(h))}</b><br><span class="note">Started ${clock(h.start)}${h.end?', ended '+clock(h.end):h.pausedAt?', paused':', running'}</span></p>`:'')+
  (!h.start?'<button class="wide go" id="startt">Start timer</button>':`<select class="wide" id="opts" aria-label="Hunt options"><option value="">Hunt options</option><option value="end" ${h.end?'disabled':''}>End &amp; save</option><option value="pause" ${h.end||h.pausedAt?'disabled':''}>Pause</option><option value="resume" ${h.end||h.pausedAt?'':'disabled'}>Resume</option></select>`)+`
- <div class="map" id="map"></div><p class="note" id="acc"></p><button class="wide" id="findme">Center on me</button>
+ <p>Distance walked: <b id="dist">${walked(h.id)}</b></p>
+ <div class="map" id="map"></div><p class="note" id="acc"></p>${h.start&&!h.end?'<p class="note">To record your trail, keep this app open with the screen on. Locking the phone stops tracking.</p>':''}<button class="wide" id="findme">Center on me</button>
  <button class="go wide" id="add">Add a find</button>`+
  list.map(f=>`<button class="row" data-id="${f.id}">${f.photos?.[0]?`<img alt="" src="${url(f.photos[0])}">`:''}<div><b>${esc(f.name)}</b><small>${esc([f.cat,f.depth&&f.depth+' in',f.vdi&&'ID '+f.vdi].filter(Boolean).join(' · '))}</small></div></button>`).join('')+
  '<button class="wide" id="edit">Edit hunt details</button>';
@@ -108,15 +136,18 @@ function draw(){
   else if(act==='resume'){const stopped=n.end||n.pausedAt;n.pausedMs=(n.pausedMs||0)+now-stopped;delete n.end;delete n.pausedAt}
   else if(act==='end'){n.end=n.pausedAt||now;delete n.pausedAt}
   else return;
+  last=null;
   if(!await save(n))return;
   if(act==='end')open='';
   draw();
-  if(act==='end')say(`Hunt saved: ${n.site}, ${span(elapsed(n))}.`);
+  if(act==='end')say(`Hunt saved: ${n.site}, ${span(elapsed(n))}, ${walked(n.id)} walked.`);
  };
  view.querySelectorAll('.row').forEach(b=>b.onclick=()=>edit(b.dataset.id));
  const pinned=list.filter(f=>f.ll);
- if(makeMap(pinned[0]?.ll)){
-  if(pinned.length>1)map.fitBounds(pinned.map(f=>f.ll),{padding:[40,40],maxZoom:20});
+ const segs=tracks[h.id]?.segs||[],points=[...pinned.map(f=>f.ll),...segs.flat()];
+ if(makeMap(points[0])){
+  trail=L.polyline(segs,{color:'#ffd600',weight:4,interactive:false}).addTo(map);
+  if(points.length>1)map.fitBounds(points,{padding:[40,40],maxZoom:20});
   spread(pinned,edit);
   $('#findme').onclick=()=>here?map.setView(here.ll,19):say('Still waiting for your location.');
  }
@@ -157,7 +188,7 @@ function huntForm(h){
   await write('hunts',s=>s.put(n));open=n.id;
  },async()=>{
   await write('finds',s=>finds.filter(f=>f.hunt===h.id).forEach(f=>s.delete(f.id)));
-  await write('hunts',s=>s.delete(h.id));open='';
+  await write('hunts',s=>s.delete(h.id));await write('tracks',s=>s.delete(h.id));open='';
  });
  if(h){const n=finds.filter(f=>f.hunt===h.id).length;if(n)$('#del').textContent=`Delete hunt and its finds (${n})`}
 }
@@ -210,7 +241,7 @@ const dataUrl=b=>new Promise(ok=>{const r=new FileReader();r.onload=()=>ok(r.res
 function more(){
  reset();
  const hrs=hunts.reduce((t,h)=>t+(h.end?elapsed(h):0),0);
- view.innerHTML=`<p><b>${hunts.length}</b> hunts · <b>${finds.length}</b> finds · <b>${span(hrs)}</b> timed</p>`+
+ view.innerHTML=`<p><b>${hunts.length}</b> hunts · <b>${finds.length}</b> finds · <b>${span(hrs)}</b> timed · <b>${far(Object.values(tracks).reduce((t,x)=>t+x.meters,0))}</b> walked</p>`+
  Object.keys(TYPES).map(t=>{const n=finds.filter(f=>f.cat===t).length;return n?`<p>${t}: ${n}</p>`:''}).join('')+
  `<h2>Backup</h2><p class="note">Your log is stored only on this phone. Save a backup to Files or iCloud Drive after each hunt.</p>
  <button class="go wide" id="prep">Make backup file</button><button class="wide" id="csv">Export to CSV</button>
@@ -220,7 +251,7 @@ function more(){
   if(ready)return share(`dig-log-backup-${today()}.json`,ready,'application/json');
   e.target.textContent='Preparing…';
   const out=[];for(const f of finds)out.push({...f,photos:await Promise.all((f.photos||[]).map(dataUrl))});
-  ready=JSON.stringify({hunts,finds:out});e.target.textContent='Save backup file';
+  ready=JSON.stringify({hunts,finds:out,tracks:Object.values(tracks)});e.target.textContent='Save backup file';
  };
  $('#csv').onclick=()=>{
   const q=v=>{let s=String(v??'');if(/^[=+@]/.test(s))s="'"+s;return '"'+s.replace(/"/g,'""')+'"'};
@@ -232,13 +263,14 @@ function more(){
    const d=JSON.parse(await e.target.files[0].text()),list=[];
    for(const f of d.finds)list.push({...f,id:String(f.id).replace(/[^\w-]/g,''),photos:await Promise.all((f.photos||[]).filter(p=>p.startsWith('data:image/')).map(async p=>(await fetch(p)).blob()))});
    await write('hunts',s=>d.hunts.forEach(h=>s.put(h)));await write('finds',s=>list.forEach(f=>s.put(f)));
+   await write('tracks',s=>(d.tracks||[]).forEach(t=>s.put(t)));
    await load();more();say('Backup restored.');
   }catch(err){say('That file is not a Dig log backup.')}
  };
 }
 (async()=>{
- const r=indexedDB.open('diglog',1);
- r.onupgradeneeded=()=>['hunts','finds'].forEach(s=>r.result.createObjectStore(s,{keyPath:'id'}));
+ const r=indexedDB.open('diglog',2);
+ r.onupgradeneeded=()=>['hunts','finds','tracks'].forEach(s=>r.result.objectStoreNames.contains(s)||r.result.createObjectStore(s,{keyPath:'id'}));
  try{db=await req(r);await load()}catch(e){return say('This browser is blocking storage. Turn off Private Browsing.')}
  navigator.storage?.persist?.();
  $('#tHunts').onclick=()=>{open='';draw()};$('#tMore').onclick=more;
