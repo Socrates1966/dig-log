@@ -103,12 +103,26 @@ function draw(){
  view.querySelectorAll('.row').forEach(b=>b.onclick=()=>edit(b.dataset.id));
  const pinned=list.filter(f=>f.ll);
  if(makeMap(pinned[0]?.ll)){
-  pinned.forEach(f=>L.marker(f.ll,{icon:icon(f.cat),title:f.name}).addTo(map).on('click',()=>edit(f.id)));
-  if(pinned.length>1)map.fitBounds(pinned.map(f=>f.ll),{padding:[30,30],maxZoom:20});
+  if(pinned.length>1)map.fitBounds(pinned.map(f=>f.ll),{padding:[40,40],maxZoom:20});
+  spread(pinned,edit);
   $('#findme').onclick=()=>here?map.setView(here.ll,19):say('Still waiting for your location.');
  }
 }
 
+// Pins that would cover each other are fanned out around the spot, with a line back to it.
+function spread(items,tap){
+ const layer=L.layerGroup().addTo(map);
+ const render=()=>{
+  const z=map.getZoom(),groups=[];layer.clearLayers();
+  items.forEach(f=>{const p=map.project(f.ll,z),g=groups.find(g=>g.p.distanceTo(p)<32);g?g.items.push(f):groups.push({p,items:[f]})});
+  groups.forEach(g=>g.items.forEach((f,i)=>{
+   let ll=f.ll;const n=g.items.length;
+   if(n>1){const r=Math.max(24,n*36/(2*Math.PI)),a=2*Math.PI*i/n-Math.PI;ll=map.unproject(g.p.add([r*Math.cos(a),r*Math.sin(a)]),z);L.polyline([f.ll,ll],{color:'#fff',weight:2,interactive:false}).addTo(layer)}
+   L.marker(ll,{icon:icon(f.cat),title:f.name}).addTo(layer).on('click',()=>tap(f.id));
+  }));
+ };
+ map.on('zoomend',render);render();
+}
 const F=(k,label,o,type='text',extra='')=>`<label>${label}<input id="f_${k}" type="${type}" value="${esc(o[k])}" ${extra}></label>`;
 const S=(k,label,opts,v)=>`<label>${label}<select id="f_${k}">${opts.map(o=>`<option value="${esc(o)}" ${o===v?'selected':''}>${esc(o||'Choose')}</option>`).join('')}</select></label>`;
 const buttons=old=>`<button class="go wide" type="submit">Save</button><button type="button" class="wide" id="cancel">Cancel</button>${old?'<button type="button" class="wide del" id="del">Delete</button>':''}`;
