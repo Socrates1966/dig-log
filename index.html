@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Dig log">
+<title>Dig log</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+:root{--bg:#eef0ea;--card:#fbfcf8;--fg:#1f271f;--mute:#5b665a;--line:#cdd3c6;--accent:#1d6b5c;--on:#fff;--bad:#a12a2a;color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--bg:#151a16;--card:#1e251f;--fg:#e8ede4;--mute:#a3af9f;--line:#364037;--accent:#5fc2ab;--on:#08201b;--bad:#ff8a80;color-scheme:dark}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.45 system-ui,sans-serif}
+main{max-width:600px;margin:auto;padding:calc(env(safe-area-inset-top) + 14px) max(16px,env(safe-area-inset-right)) calc(env(safe-area-inset-bottom) + 40px) max(16px,env(safe-area-inset-left))}
+h1,h2{margin:0 0 10px;font-family:Georgia,serif}
+button,input,select,textarea,.btn{font:inherit;color:var(--fg);background:var(--card);border:1px solid var(--line);border-radius:10px;min-height:46px;padding:10px}
+button,.btn{font-weight:600}
+.go{background:var(--accent);color:var(--on);border-color:var(--accent)}
+.wide{width:100%;margin-bottom:10px}.del{color:var(--bad)}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:10px}
+label{display:block;font-size:13px;color:var(--mute);margin-bottom:10px;min-width:0}
+label input,label select,label textarea{display:block;width:100%;font-size:16px;margin-top:3px}
+.map{height:55vh;border-radius:10px;margin-bottom:8px;z-index:0}
+.pin{width:30px;height:30px;border-radius:50%;border:2px solid #fff;color:#fff;font:700 13px/26px system-ui;text-align:center;box-shadow:0 1px 5px #000a}
+.row{display:flex;gap:12px;width:100%;text-align:left;align-items:center;margin-bottom:8px;font-weight:400}
+.row img{width:56px;height:56px;object-fit:cover;border-radius:8px}.row b{display:block}.row small{color:var(--mute);display:block}
+.pic img{width:100%;border-radius:10px}
+.note{color:var(--mute);font-size:14px}#msg{color:var(--bad);position:sticky;top:env(safe-area-inset-top);background:var(--bg);z-index:1000}
+</style></head>
+<body><main>
+<h1>Dig log</h1>
+<p id="msg" role="status"></p>
+<div class="two"><button id="tHunts">Hunts</button><button id="tMore">Stats and backup</button></div>
+<div id="view"></div>
+</main>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+const TYPES={'Coin':['C','#8a6500'],'Jewelry':['J','#8e24aa'],'Relic':['R','#1d6b5c'],'Button':['B','#1565c0'],'Tool':['T','#455a64'],'Toy':['Y','#c2185b'],'Bullet / shell':['S','#b23c17'],'Trash':['X','#5d4037'],'Other':['O','#222222']};
+const $=s=>document.querySelector(s),view=$('#view');
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,8);
+const today=()=>{const d=new Date();return new Date(d-d.getTimezoneOffset()*6e4).toISOString().slice(0,10)};
+const say=t=>$('#msg').textContent=t;
+const span=ms=>{const m=Math.floor(ms/6e4);return `${Math.floor(m/60)} hr ${m%60} min`};
+const clock=t=>new Date(t).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'});
+const newest=(a,b)=>(b.date||'').localeCompare(a.date||'')||b.at-a.at;
+let db,hunts=[],finds=[],open='',map,me,here,urls=[];
+
+const req=r=>new Promise((ok,no)=>{r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)});
+const write=(store,fn)=>new Promise((ok,no)=>{const t=db.transaction(store,'readwrite');fn(t.objectStore(store));t.oncomplete=ok;t.onerror=t.onabort=()=>no(t.error)});
+const all=s=>req(db.transaction(s).objectStore(s).getAll());
+async function load(){hunts=await all('hunts');finds=await all('finds')}
+const url=b=>{const u=URL.createObjectURL(b);urls.push(u);return u};
+
+const icon=cat=>{const [l,c]=TYPES[cat]||TYPES.Other;return L.divIcon({className:'',html:`<div class="pin" style="background:${c}">${l}</div>`,iconSize:[30,30],iconAnchor:[15,15]})};
+function makeMap(center){
+ if(!window.L){$('#map').textContent='The map could not load. Check your signal and reopen the app.';return false}
+ map=L.map('map',{maxZoom:21});
+ const sat=L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',{maxNativeZoom:19,maxZoom:21,attribution:'Imagery © Esri and contributors'}).addTo(map);
+ const street=L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxNativeZoom:19,maxZoom:21,attribution:'© OpenStreetMap contributors'});
+ L.control.layers({Satellite:sat,Street:street}).addTo(map);
+ const c=center||(here&&here.ll);
+ map.setView(c||[39.8,-98.6],c?19:4);
+ me=null;showMe();return true;
+}
+function showMe(){
+ if(!map||!here)return;
+ if(!me)me=L.circleMarker(here.ll,{radius:8,color:'#fff',weight:3,fillColor:'#1a73e8',fillOpacity:1,interactive:false}).addTo(map);
+ else me.setLatLng(here.ll);
+}
+function locate(){
+ if(!navigator.geolocation)return say('This browser cannot share your location.');
+ navigator.geolocation.watchPosition(p=>{
+  const first=!here;here={ll:[p.coords.latitude,p.coords.longitude],acc:p.coords.accuracy};showMe();
+  if(first&&map&&map.getZoom()<10)map.setView(here.ll,19);
+  const a=$('#acc');if(a)a.textContent=`GPS accuracy about ${Math.round(here.acc*3.28)} ft`;
+ },()=>say('Location is off. Allow it in Settings to see your position. You can still tap the map.'),{enableHighAccuracy:true,maximumAge:2000});
+}
+function reset(){say('');if(map){map.remove();map=null}urls.forEach(URL.revokeObjectURL);urls=[];view.innerHTML='';scrollTo(0,0)}
+
+function draw(){
+ reset();
+ const h=hunts.find(x=>x.id===open);
+ if(!h){
+  view.innerHTML='<button class="go wide" id="add">Start a hunt</button>'+(hunts.slice().sort(newest).map(x=>`<button class="row" data-id="${esc(x.id)}"><div><b>${esc(x.site)}</b><small>${esc([x.date,x.detector].filter(Boolean).join(' · '))}</small><small>Finds: ${finds.filter(f=>f.hunt===x.id).length}</small></div></button>`).join('')||'<p class="note">No hunts yet. Start one, then add your finds to it.</p>');
+  $('#add').onclick=()=>huntForm();
+  view.querySelectorAll('.row').forEach(b=>b.onclick=()=>{open=b.dataset.id;draw()});
+  return;
+ }
+ const list=finds.filter(f=>f.hunt===h.id).sort((a,b)=>b.at-a.at);
+ view.innerHTML=`<button id="back">‹ All hunts</button><h2 style="margin-top:12px">${esc(h.site)}</h2><p class="note">${esc([h.date,h.detector].filter(Boolean).join(' · '))}</p>`+
+ (h.start?`<p><b id="clock">${span((h.end||Date.now())-h.start)}</b><br><span class="note">Started ${clock(h.start)}${h.end?', ended '+clock(h.end):', still running'}</span></p>`:'')+
+ `<button class="wide go" id="timer">${!h.start?'Start timer':h.end?'Resume timer':'End hunt'}</button>
+ <div class="map" id="map"></div><p class="note" id="acc"></p><button class="wide" id="findme">Center on me</button>
+ <button class="go wide" id="add">Add a find</button>`+
+ list.map(f=>`<button class="row" data-id="${f.id}">${f.photos?.[0]?`<img alt="" src="${url(f.photos[0])}">`:''}<div><b>${esc(f.name)}</b><small>${esc([f.cat,f.depth&&f.depth+' in',f.vdi&&'ID '+f.vdi].filter(Boolean).join(' · '))}</small></div></button>`).join('')+
+ '<button class="wide" id="edit">Edit hunt details</button>';
+ const edit=id=>findForm(h,list.find(f=>f.id===id));
+ $('#back').onclick=()=>{open='';draw()};
+ $('#add').onclick=()=>findForm(h);
+ $('#edit').onclick=()=>huntForm(h);
+ $('#timer').onclick=async()=>{const n={...h};if(!n.start)n.start=Date.now();else if(n.end)delete n.end;else n.end=Date.now();await write('hunts',s=>s.put(n));await load();draw()};
+ view.querySelectorAll('.row').forEach(b=>b.onclick=()=>edit(b.dataset.id));
+ const pinned=list.filter(f=>f.ll);
+ if(makeMap(pinned[0]?.ll)){
+  pinned.forEach(f=>L.marker(f.ll,{icon:icon(f.cat),title:f.name}).addTo(map).on('click',()=>edit(f.id)));
+  $('#findme').onclick=()=>here?map.setView(here.ll,19):say('Still waiting for your location.');
+ }
+}
+
+const F=(k,label,o,type='text',extra='')=>`<label>${label}<input id="f_${k}" type="${type}" value="${esc(o[k])}" ${extra}></label>`;
+const S=(k,label,opts,v)=>`<label>${label}<select id="f_${k}">${opts.map(o=>`<option value="${esc(o)}" ${o===v?'selected':''}>${esc(o||'Choose')}</option>`).join('')}</select></label>`;
+const buttons=old=>`<button class="go wide" type="submit">Save</button><button type="button" class="wide" id="cancel">Cancel</button>${old?'<button type="button" class="wide del" id="del">Delete</button>':''}`;
+const read=o=>{view.querySelectorAll('[id^="f_"]').forEach(i=>o[i.id.slice(2)]=i.value.trim());return o};
+function wire(old,save,remove){
+ $('#cancel').onclick=draw;
+ if(old)$('#del').onclick=async e=>{if(!e.target.dataset.sure){e.target.dataset.sure=1;e.target.textContent='Tap again to delete for good';return}await remove();await load();draw()};
+ $('form').onsubmit=async e=>{e.preventDefault();try{await save();await load();draw()}catch(err){say('Not saved. Your phone may be low on storage.')}};
+}
+function huntForm(h){
+ reset();
+ const x=h||{date:today(),detector:hunts.slice().sort(newest)[0]?.detector||''};
+ view.innerHTML=`<form><h2>${h?'Edit':'New'} hunt</h2>${F('site','Where are you hunting?',x,'text','required')}${F('date','Date',x,'date','required')}
+ ${S('detector','Detector',['','Legend','Legend 2','Manticore','Triple Score'],x.detector||'')}${F('permission','Permission (who OK’d it)',x)}
+ <label>Notes<textarea id="f_notes" rows="3">${esc(x.notes)}</textarea></label>${buttons(h)}</form>`;
+ wire(h,async()=>{
+  const n=read({...x,id:x.id||uid(),at:x.at||Date.now()});
+  if(!h&&n.date===today())n.start=Date.now();
+  await write('hunts',s=>s.put(n));open=n.id;
+ },async()=>{
+  await write('finds',s=>finds.filter(f=>f.hunt===h.id).forEach(f=>s.delete(f.id)));
+  await write('hunts',s=>s.delete(h.id));open='';
+ });
+ if(h){const n=finds.filter(f=>f.hunt===h.id).length;if(n)$('#del').textContent=`Delete hunt and its finds (${n})`}
+}
+function findForm(h,f){
+ reset();
+ const x=f||{cat:'Coin'};let ll=x.ll||null,pin,photos=[...(x.photos||[])];
+ view.innerHTML=`<form><h2>${f?'Edit':'New'} find</h2>${F('name','What did you find?',x,'text','required')}${S('cat','Type',Object.keys(TYPES),x.cat)}
+ <div class="two">${F('depth','Depth (inches)',x,'number','step="any" min="0" inputmode="decimal"')}${F('vdi','Target ID',x,'text','inputmode="numeric"')}</div>
+ <p class="note">Drop the pin at your location, or tap the map.</p><div class="map" id="map"></div><p class="note" id="acc"></p>
+ <div class="two"><button type="button" class="go" id="gps">Pin my location</button><button type="button" id="unpin">Remove pin</button></div>
+ <div id="pics"></div><label>Add a photo (repeat for more)<input id="pick" type="file" accept="image/*" multiple></label>
+ <label>Notes<textarea id="f_notes" rows="3">${esc(x.notes)}</textarea></label>${buttons(f)}</form>`;
+ const place=p=>{ll=p;if(!map)return;if(pin)pin.remove();pin=p?L.marker(p,{icon:icon($('#f_cat').value)}).addTo(map):null};
+ if(makeMap(ll)){place(ll);map.on('click',e=>place([e.latlng.lat,e.latlng.lng]))}
+ $('#f_cat').onchange=()=>place(ll);
+ $('#gps').onclick=()=>{if(!here)return say('Still waiting for your location.');say('');place(here.ll);map&&map.setView(here.ll,20)};
+ $('#unpin').onclick=()=>place(null);
+ const pics=()=>{$('#pics').innerHTML='';photos.forEach(b=>{const d=document.createElement('div');d.className='pic';d.innerHTML=`<img alt="Photo of this find" src="${url(b)}"><button type="button" class="wide">Remove photo</button>`;d.querySelector('button').onclick=()=>{photos=photos.filter(p=>p!==b);pics()};$('#pics').append(d)})};
+ pics();
+ $('#pick').onchange=async e=>{const files=[...e.target.files];e.target.value='';
+  try{for(const file of files)photos.push(await shrink(file));pics()}catch(err){say('That photo could not be read.')}};
+ wire(f,()=>{const n=read({...x,id:x.id||uid(),at:x.at||Date.now(),hunt:h.id,photos,ll});return write('finds',s=>s.put(n))},()=>write('finds',s=>s.delete(f.id)));
+}
+async function shrink(file){
+ const u=URL.createObjectURL(file),img=new Image();img.src=u;await img.decode();
+ const k=Math.min(1,1400/Math.max(img.width,img.height)),c=document.createElement('canvas');
+ c.width=img.width*k;c.height=img.height*k;c.getContext('2d').drawImage(img,0,0,c.width,c.height);URL.revokeObjectURL(u);
+ return new Promise((ok,no)=>c.toBlob(b=>b?ok(b):no(),'image/jpeg',.82));
+}
+function share(name,text,type){
+ const file=new File([text],name,{type});
+ if(navigator.canShare?.({files:[file]}))return navigator.share({files:[file]}).catch(()=>{});
+ const a=document.createElement('a');a.href=URL.createObjectURL(file);a.download=name;a.click();
+}
+const dataUrl=b=>new Promise(ok=>{const r=new FileReader();r.onload=()=>ok(r.result);r.readAsDataURL(b)});
+function more(){
+ reset();
+ const hrs=hunts.reduce((t,h)=>t+(h.start&&h.end?h.end-h.start:0),0);
+ view.innerHTML=`<p><b>${hunts.length}</b> hunts · <b>${finds.length}</b> finds · <b>${span(hrs)}</b> timed</p>`+
+ Object.keys(TYPES).map(t=>{const n=finds.filter(f=>f.cat===t).length;return n?`<p>${t}: ${n}</p>`:''}).join('')+
+ `<h2>Backup</h2><p class="note">Your log is stored only on this phone. Save a backup to Files or iCloud Drive after each hunt.</p>
+ <button class="go wide" id="prep">Make backup file</button><button class="wide" id="csv">Export to CSV</button>
+ <label>Restore from a backup<input type="file" id="restore" accept=".json,application/json"></label>`;
+ let ready='';
+ $('#prep').onclick=async e=>{
+  if(ready)return share(`dig-log-backup-${today()}.json`,ready,'application/json');
+  e.target.textContent='Preparing…';
+  const out=[];for(const f of finds)out.push({...f,photos:await Promise.all((f.photos||[]).map(dataUrl))});
+  ready=JSON.stringify({hunts,finds:out});e.target.textContent='Save backup file';
+ };
+ $('#csv').onclick=()=>{
+  const q=v=>{let s=String(v??'');if(/^[=+@]/.test(s))s="'"+s;return '"'+s.replace(/"/g,'""')+'"'};
+  const rows=finds.map(f=>{const h=hunts.find(x=>x.id===f.hunt)||{};return [h.date,h.site,h.detector,f.name,f.cat,f.depth,f.vdi,f.ll?.join(', '),f.notes]});
+  share('dig-log.csv',[['date','site','detector','find','type','depth','target id','coordinates','notes'],...rows].map(r=>r.map(q).join(',')).join('\n'),'text/csv');
+ };
+ $('#restore').onchange=async e=>{
+  try{
+   const d=JSON.parse(await e.target.files[0].text()),list=[];
+   for(const f of d.finds)list.push({...f,id:String(f.id).replace(/[^\w-]/g,''),photos:await Promise.all((f.photos||[]).filter(p=>p.startsWith('data:image/')).map(async p=>(await fetch(p)).blob()))});
+   await write('hunts',s=>d.hunts.forEach(h=>s.put(h)));await write('finds',s=>list.forEach(f=>s.put(f)));
+   await load();more();say('Backup restored.');
+  }catch(err){say('That file is not a Dig log backup.')}
+ };
+}
+(async()=>{
+ const r=indexedDB.open('diglog',1);
+ r.onupgradeneeded=()=>['hunts','finds'].forEach(s=>r.result.createObjectStore(s,{keyPath:'id'}));
+ try{db=await req(r);await load()}catch(e){return say('This browser is blocking storage. Turn off Private Browsing.')}
+ navigator.storage?.persist?.();
+ $('#tHunts').onclick=()=>{open='';draw()};$('#tMore').onclick=more;
+ open=hunts.slice().sort(newest).find(h=>h.date===today())?.id||'';
+ draw();locate();
+ setInterval(()=>{const h=hunts.find(x=>x.id===open),c=$('#clock');if(c&&h?.start&&!h.end)c.textContent=span(Date.now()-h.start)},15000);
+})();
+</script>
+</body></html>
