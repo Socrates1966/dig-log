@@ -71,7 +71,7 @@ function showMe(){
 function locate(){
  if(!navigator.geolocation)return say('This browser cannot share your location.');
  navigator.geolocation.watchPosition(p=>{
-  const first=!here;here={ll:[p.coords.latitude,p.coords.longitude],acc:p.coords.accuracy};showMe();
+  const first=!here;here={ll:[p.coords.latitude,p.coords.longitude],acc:p.coords.accuracy,t:Date.now()};showMe();
   if(first&&map&&map.getZoom()<10)map.setView(here.ll,19);
   const a=$('#acc');if(a)a.textContent=`GPS accuracy about ${Math.round(here.acc*3.28)} ft`;
  },()=>say('Location is off. Allow it in Settings to see your position. You can still tap the map.'),{enableHighAccuracy:true,maximumAge:2000});
@@ -104,6 +104,7 @@ function draw(){
  const pinned=list.filter(f=>f.ll);
  if(makeMap(pinned[0]?.ll)){
   pinned.forEach(f=>L.marker(f.ll,{icon:icon(f.cat),title:f.name}).addTo(map).on('click',()=>edit(f.id)));
+  if(pinned.length>1)map.fitBounds(pinned.map(f=>f.ll),{padding:[30,30],maxZoom:20});
   $('#findme').onclick=()=>here?map.setView(here.ll,19):say('Still waiting for your location.');
  }
 }
@@ -138,15 +139,29 @@ function findForm(h,f){
  const x=f||{cat:'Coin'};let ll=x.ll||null,pin,photos=[...(x.photos||[])];
  view.innerHTML=`<form><h2>${f?'Edit':'New'} find</h2>${F('name','What did you find?',x,'text','required')}${S('cat','Type',Object.keys(TYPES),x.cat)}
  <div class="two">${F('depth','Depth (inches)',x,'number','step="any" min="0" inputmode="decimal"')}${F('vdi','Target ID',x,'text','inputmode="numeric"')}</div>
- <p class="note">Drop the pin at your location, or tap the map.</p><div class="map" id="map"></div><p class="note" id="acc"></p>
+ <p class="note">New finds are pinned where you are standing. Tap the map to move the pin.</p><div class="map" id="map"></div><p class="note" id="acc"></p>
  <div class="two"><button type="button" class="go" id="gps">Pin my location</button><button type="button" id="unpin">Remove pin</button></div>
  <div id="pics"></div><label>Add a photo (repeat for more)<input id="pick" type="file" accept="image/*" multiple></label>
  <label>Notes<textarea id="f_notes" rows="3">${esc(x.notes)}</textarea></label>${buttons(f)}</form>`;
+ let touched=!!f;
  const place=p=>{ll=p;if(!map)return;if(pin)pin.remove();pin=p?L.marker(p,{icon:icon($('#f_cat').value)}).addTo(map):null};
- if(makeMap(ll)){place(ll);map.on('click',e=>place([e.latlng.lat,e.latlng.lng]))}
+ if(makeMap(ll)){place(ll);map.on('click',e=>{touched=true;place([e.latlng.lat,e.latlng.lng])})}
  $('#f_cat').onchange=()=>place(ll);
- $('#gps').onclick=()=>{if(!here)return say('Still waiting for your location.');say('');place(here.ll);map&&map.setView(here.ll,20)};
- $('#unpin').onclick=()=>place(null);
+ const form=$('form'),gps=ask=>{
+  if(!navigator.geolocation)return say('This browser cannot share your location.');
+  const use=(ll2,acc)=>{
+   if(!form.isConnected||(!ask&&touched))return;
+   say('');place(ll2);map&&map.setView(ll2,20);
+   $('#acc').textContent=`Pinned. GPS accuracy about ${Math.round(acc*3.28)} ft`;
+  };
+  if(here&&Date.now()-here.t<20000)return use(here.ll,here.acc);
+  $('#acc').textContent='Finding your location…';
+  navigator.geolocation.getCurrentPosition(pos=>use([pos.coords.latitude,pos.coords.longitude],pos.coords.accuracy),
+   ()=>{if(form.isConnected){$('#acc').textContent='';say('No location. Allow it for this app in iPhone Settings, or tap the map to pin.')}},{enableHighAccuracy:true,timeout:15000,maximumAge:5000});
+ };
+ $('#gps').onclick=()=>{touched=true;gps(true)};
+ if(!f)gps(false);
+ $('#unpin').onclick=()=>{touched=true;place(null)};
  const pics=()=>{$('#pics').innerHTML='';photos.forEach(b=>{const d=document.createElement('div');d.className='pic';d.innerHTML=`<img alt="Photo of this find" src="${url(b)}"><button type="button" class="wide">Remove photo</button>`;d.querySelector('button').onclick=()=>{photos=photos.filter(p=>p!==b);pics()};$('#pics').append(d)})};
  pics();
  $('#pick').onchange=async e=>{const files=[...e.target.files];e.target.value='';
